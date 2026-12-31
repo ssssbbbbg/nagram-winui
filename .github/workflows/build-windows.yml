@@ -1,0 +1,276 @@
+name: Build Nagram-Qt (Windows x64)
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - 'README.md'
+  workflow_dispatch:
+    inputs:
+      config:
+        description: 'Build configuration'
+        required: true
+        default: 'Release'
+        type: choice
+        options:
+          - Release
+          - Debug
+
+jobs:
+  windows-x64:
+    name: Windows x64 (${{ inputs.config || 'Release' }})
+    runs-on: windows-2025-vs2026
+
+    permissions:
+      contents: read
+      actions: write
+
+    env:
+      BUILD_CONFIG: ${{ inputs.config || 'Release' }}
+      UPSTREAM_REPO: "https://github.com/NextAlone/Nagram-Qt.git"
+      UPSTREAM_TAG: "v7.5.2.2"
+      PREPARE_PATH: "Telegram/build/prepare/prepare.py"
+
+    defaults:
+      run:
+        shell: cmd
+
+    steps:
+      - name: Prepare directories
+        run: |
+          mkdir %userprofile%\TBuild\Libraries
+          mklink /d %GITHUB_WORKSPACE%\TBuild %userprofile%\TBuild
+          echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
+          echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries\win64>>%GITHUB_ENV%
+
+      - name: Free up disk space for libraries
+        shell: pwsh
+        run: |
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
+          $paths = @(
+            'C:\Android',
+            'C:\Program Files (x86)\Android',
+            'C:\ghcup',
+            'C:\Miniconda',
+            'C:\Julia',
+            'C:\rtools45',
+            'C:\SeleniumWebDrivers',
+            'C:\vcpkg',
+            'C:\msys64',
+            'C:\Strawberry',
+            'C:\Program Files\Amazon',
+            'C:\Program Files\Google',
+            'C:\Program Files\Microsoft SDKs\Azure',
+            'C:\Program Files\Mozilla Firefox',
+            'C:\Program Files\MySQL',
+            'C:\Program Files\MongoDB',
+            'C:\Program Files\PostgreSQL',
+            'C:\hostedtoolcache\windows\CodeQL',
+            'C:\hostedtoolcache\windows\go',
+            'C:\hostedtoolcache\windows\Ruby',
+            'C:\hostedtoolcache\windows\PyPy',
+            'C:\hostedtoolcache\windows\Java_Temurin-Hotspot_jdk'
+          )
+          foreach ($path in $paths) {
+            if (Test-Path $path) {
+              cmd /c rmdir /s /q "$path"
+            }
+          }
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
+
+      - name: Enlarge page file
+        uses: al-cheb/configure-pagefile-action@a3b6ebd6b634da88790d9c58d4b37a7f4a7b8708
+        with:
+          minimum-size: 16GB
+          maximum-size: 48GB
+          disk-root: "D:"
+
+      - name: Checkout overlay repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: overlay-repo
+
+      - name: Clone upstream Nagram-Qt (${{ env.UPSTREAM_TAG }})
+        shell: bash
+        run: |
+          git clone --branch "$UPSTREAM_TAG" --depth 1 "$UPSTREAM_REPO" "$TBUILD/Nagram-Qt"
+          git -C "$TBUILD/Nagram-Qt" submodule update --init --recursive --jobs 8
+
+      - name: Apply Fluent Mica UI overlay
+        shell: pwsh
+        run: |
+          $src = Join-Path $env:GITHUB_WORKSPACE 'overlay-repo\overlay'
+          $dst = Join-Path $env:TBUILD 'Nagram-Qt'
+          Copy-Item -Path (Join-Path $src '*') -Destination $dst -Recurse -Force
+          git -C $dst status -s
+
+      - name: Compute SDK and cache key
+        shell: bash
+        run: |
+          DOCPATH="$TBUILD/Nagram-Qt/docs/building-win.md"
+          SDK="$(grep "SDK version" "$DOCPATH" | sed -r 's/.*\*\*(.*)\*\* SDK version.*/\1/')"
+          echo "SDK=$SDK" >> $GITHUB_ENV
+
+          sed -i '/CMAKE_${lang}_FLAGS_DEBUG_INIT/s/${_Zi}//' "$PROGRAMFILES"/CMake/share/cmake*/Modules/Platform/Windows-MSVC.cmake
+
+          echo "$(sha256sum "$TBUILD/Nagram-Qt/$PREPARE_PATH" | awk '{ print $1 }')" >> CACHE_KEY.txt
+          echo "$SDK" >> CACHE_KEY.txt
+          echo "CACHE_KEY=$(sha256sum CACHE_KEY.txt | awk '{ print $1 }')" >> $GITHUB_ENV
+
+          git config --global user.email "builder@nagram-winui.local"
+          git config --global user.name "Nagram WinUI Builder"
+
+      - name: Install ATL for MSVC 14.44
+        shell: pwsh
+        run: |
+          $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\setup.exe'
+          $path = & (Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe') -latest -products * -property installationPath
+          $p = Start-Process -FilePath $installer -Wait -PassThru -ArgumentList `
+            'modify','--installPath',"`"$path`"",'--quiet','--norestart','--nocache', `
+            '--add','Microsoft.VisualStudio.Component.VC.14.44.17.14.ATL', `
+            '--add','Microsoft.VisualStudio.Component.VC.ATL'
+          if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { exit $p.ExitCode }
+
+      - name: Native Tools Command Prompt
+        uses: Eden-CI/msvc-dev-cmd@1bd71f95d6f3d1b2b3395b335cc63bcdc90cf223
+        with:
+          arch: x64
+          sdk: ${{ env.SDK }}
+          toolset: '14.44'
+
+      - name: NuGet sources
+        run: |
+          nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
+          nuget sources Add -Source https://api.nuget.org/v3/index.json & exit 0
+
+      - name: Restore ThirdParty cache
+        id: cache-third-party
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: ${{ runner.OS }}-X64-third-party-${{ env.CACHE_KEY }}
+          restore-keys: ${{ runner.OS }}-X64-third-party-
+
+      - name: Restore Libraries cache
+        id: cache-libs
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\*
+            !${{ env.LibrariesPath }}\cache_keys
+            !${{ env.LibrariesPath }}\[qQ]t[_-]*
+            ${{ env.LibrariesPath }}\cache_keys\*
+            !${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+          key: ${{ runner.OS }}-x64-libs-v4-${{ env.CACHE_KEY }}
+          restore-keys: ${{ runner.OS }}-x64-libs-v4-
+
+      - name: Restore Qt cache
+        id: cache-qt
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\[qQ]t[_-]*
+            ${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+          key: ${{ runner.OS }}-x64-qt-v2-${{ env.CACHE_KEY }}
+          restore-keys: ${{ runner.OS }}-x64-qt-v2-
+
+      - name: Prepare Libraries
+        run: |
+          %TBUILD%\Nagram-Qt\Telegram\build\prepare\win.bat silent
+
+      - name: Prune Libraries before caching
+        shell: bash
+        run: bash "$TBUILD/Nagram-Qt/Telegram/build/prune_libraries.sh" "$LibrariesPath" tdesktop_rust/out -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' -o -path '*/src/wallet_engine/*' -o '(' '(' -path './tinyasr/*' -o -path './tinylid/*' ')' ! -path '*/target/*' ! -path '*/.git/*' ')'
+
+      - name: Save ThirdParty cache
+        if: steps.cache-third-party.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ env.TBUILD }}\ThirdParty
+          key: ${{ runner.OS }}-X64-third-party-${{ env.CACHE_KEY }}
+
+      - name: Save Libraries cache
+        if: steps.cache-libs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\*
+            !${{ env.LibrariesPath }}\cache_keys
+            !${{ env.LibrariesPath }}\[qQ]t[_-]*
+            ${{ env.LibrariesPath }}\cache_keys\*
+            !${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+          key: ${{ runner.OS }}-x64-libs-v4-${{ env.CACHE_KEY }}
+
+      - name: Save Qt cache
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ${{ env.LibrariesPath }}\[qQ]t[_-]*
+            ${{ env.LibrariesPath }}\cache_keys\[qQ]t[_-]*
+          key: ${{ runner.OS }}-x64-qt-v2-${{ env.CACHE_KEY }}
+
+      - name: Configure and build Nagram-Qt
+        env:
+          NAGRAM_API_ID: ${{ secrets.NAGRAM_API_ID }}
+          NAGRAM_API_HASH: ${{ secrets.NAGRAM_API_HASH }}
+        run: |
+          set API_FLAG=
+          if "%NAGRAM_API_ID%"=="" set API_FLAG=-D TDESKTOP_API_TEST=ON
+          cd %TBUILD%\Nagram-Qt\Telegram
+          call configure.bat x64 %API_FLAG% ^
+            -D CMAKE_CONFIGURATION_TYPES=%BUILD_CONFIG% ^
+            -D DESKTOP_APP_TEST_APPS=ON ^
+            -D CMAKE_COMPILE_WARNING_AS_ERROR=OFF ^
+            -D CMAKE_MSVC_DEBUG_INFORMATION_FORMAT= ^
+            -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
+            -D NAGRAM_CI_BUILD=0
+          if errorlevel 1 exit /b 1
+          cmake --build ..\out --config %BUILD_CONFIG% --parallel
+          if errorlevel 1 exit /b 1
+          ..\out\nagram-tests\%BUILD_CONFIG%\test_nagram.exe
+
+      - name: Smoke test
+        run: |
+          cd %TBUILD%\Nagram-Qt
+          python tools\nagram\smoke_test.py out\%BUILD_CONFIG%\Nagram.exe
+
+      - name: Package portable archive
+        run: |
+          set OUT=%TBUILD%\Nagram-Qt\out\%BUILD_CONFIG%
+          set HELPER=%OUT%\modules\x64\TelegramWidgetHelper.exe
+          mkdir artifact
+          mkdir portable\modules\x64
+          copy %OUT%\Nagram.exe portable\
+          if errorlevel 1 exit /b 1
+          copy %HELPER% portable\modules\x64\
+          if errorlevel 1 exit /b 1
+          powershell -Command "Compress-Archive -Path 'portable\*' -DestinationPath 'artifact\Nagram-Fluent-windows-x64-%BUILD_CONFIG%.zip'"
+
+      - name: Upload portable artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: Nagram-Fluent-windows-x64-${{ env.BUILD_CONFIG }}
+          path: artifact\
+          retention-days: 7
+
+      - name: Build installer (Release)
+        if: env.BUILD_CONFIG == 'Release'
+        run: |
+          cd %TBUILD%\Nagram-Qt
+          if not exist Telegram\build\nagram_version exit /b 0
+          for /f %%v in ('python tools\nagram\release_version.py --version') do set NAGRAM_VERSION=%%v
+          if not defined NAGRAM_VERSION exit /b 1
+          set "ISCC=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe"
+          if not exist "%ISCC%" choco install innosetup --no-progress -y
+          if not exist "%ISCC%" exit /b 1
+          "%ISCC%" /Qp /DMyAppVersion=%NAGRAM_VERSION% /DMyAppVersionFull=%NAGRAM_VERSION% "/DReleasePath=%TBUILD%\Nagram-Qt\out\%BUILD_CONFIG%" /DMyBuildTarget=win64 /DMyOutputBaseFilename=Nagram-Fluent-windows-x64-setup "/O%GITHUB_WORKSPACE%\installer" Telegram\build\setup.iss
+
+      - name: Upload installer artifact
+        if: env.BUILD_CONFIG == 'Release' && hashFiles('installer/*.exe') != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: Nagram-Fluent-windows-x64-setup
+          path: installer\
+          retention-days: 7
