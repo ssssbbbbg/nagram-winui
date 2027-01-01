@@ -211,7 +211,12 @@ jobs:
         env:
           NAGRAM_API_ID: ${{ secrets.NAGRAM_API_ID }}
           NAGRAM_API_HASH: ${{ secrets.NAGRAM_API_HASH }}
+          TEMP: D:\Temp
+          TMP: D:\Temp
         run: |
+          mkdir D:\Temp
+          mkdir D:\NagramOut
+          if not exist %TBUILD%\Nagram-Qt\out mklink /J %TBUILD%\Nagram-Qt\out D:\NagramOut
           set API_FLAG=
           if "%NAGRAM_API_ID%"=="" set API_FLAG=-D TDESKTOP_API_TEST=ON
           cd %TBUILD%\Nagram-Qt\Telegram
