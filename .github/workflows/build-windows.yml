@@ -44,41 +44,6 @@ jobs:
           echo TBUILD=%GITHUB_WORKSPACE%\TBuild>>%GITHUB_ENV%
           echo LibrariesPath=%GITHUB_WORKSPACE%\TBuild\Libraries\win64>>%GITHUB_ENV%
 
-      - name: Free up disk space for libraries
-        shell: pwsh
-        run: |
-          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
-          $paths = @(
-            'C:\Android',
-            'C:\Program Files (x86)\Android',
-            'C:\ghcup',
-            'C:\Miniconda',
-            'C:\Julia',
-            'C:\rtools45',
-            'C:\SeleniumWebDrivers',
-            'C:\vcpkg',
-            'C:\msys64',
-            'C:\Strawberry',
-            'C:\Program Files\Amazon',
-            'C:\Program Files\Google',
-            'C:\Program Files\Microsoft SDKs\Azure',
-            'C:\Program Files\Mozilla Firefox',
-            'C:\Program Files\MySQL',
-            'C:\Program Files\MongoDB',
-            'C:\Program Files\PostgreSQL',
-            'C:\hostedtoolcache\windows\CodeQL',
-            'C:\hostedtoolcache\windows\go',
-            'C:\hostedtoolcache\windows\Ruby',
-            'C:\hostedtoolcache\windows\PyPy',
-            'C:\hostedtoolcache\windows\Java_Temurin-Hotspot_jdk'
-          )
-          foreach ($path in $paths) {
-            if (Test-Path $path) {
-              cmd /c rmdir /s /q "$path"
-            }
-          }
-          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free
-
       - name: Enlarge page file
         uses: al-cheb/configure-pagefile-action@a3b6ebd6b634da88790d9c58d4b37a7f4a7b8708
         with:
@@ -121,29 +86,6 @@ jobs:
           git config --global user.email "builder@nagram-winui.local"
           git config --global user.name "Nagram WinUI Builder"
 
-      - name: Install ATL for MSVC 14.44
-        shell: pwsh
-        run: |
-          $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\setup.exe'
-          $path = & (Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe') -latest -products * -property installationPath
-          $p = Start-Process -FilePath $installer -Wait -PassThru -ArgumentList `
-            'modify','--installPath',"`"$path`"",'--quiet','--norestart','--nocache', `
-            '--add','Microsoft.VisualStudio.Component.VC.14.44.17.14.ATL', `
-            '--add','Microsoft.VisualStudio.Component.VC.ATL'
-          if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { exit $p.ExitCode }
-
-      - name: Native Tools Command Prompt
-        uses: Eden-CI/msvc-dev-cmd@1bd71f95d6f3d1b2b3395b335cc63bcdc90cf223
-        with:
-          arch: x64
-          sdk: ${{ env.SDK }}
-          toolset: '14.44'
-
-      - name: NuGet sources
-        run: |
-          nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
-          nuget sources Add -Source https://api.nuget.org/v3/index.json & exit 0
-
       - name: Restore ThirdParty cache
         id: cache-third-party
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
@@ -175,11 +117,65 @@ jobs:
           key: ${{ runner.OS }}-x64-qt-v2-${{ env.CACHE_KEY }}
           restore-keys: ${{ runner.OS }}-x64-qt-v2-
 
+      - name: Free up disk space when libraries need building
+        if: steps.cache-third-party.outputs.cache-hit != 'true' || steps.cache-libs.outputs.cache-hit != 'true' || steps.cache-qt.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $paths = @(
+            'C:\Android',
+            'C:\Program Files (x86)\Android',
+            'C:\ghcup',
+            'C:\Miniconda',
+            'C:\Julia',
+            'C:\rtools45',
+            'C:\SeleniumWebDrivers',
+            'C:\vcpkg',
+            'C:\msys64',
+            'C:\Strawberry',
+            'C:\hostedtoolcache\windows\CodeQL',
+            'C:\hostedtoolcache\windows\go',
+            'C:\hostedtoolcache\windows\Ruby',
+            'C:\hostedtoolcache\windows\PyPy',
+            'C:\hostedtoolcache\windows\Java_Temurin-Hotspot_jdk'
+          )
+          foreach ($path in $paths) {
+            if (Test-Path $path) {
+              cmd /c rmdir /s /q "$path"
+            }
+          }
+
+      - name: Install ATL for MSVC 14.44
+        if: steps.cache-libs.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $installer = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\setup.exe'
+          $path = & (Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe') -latest -products * -property installationPath
+          $p = Start-Process -FilePath $installer -Wait -PassThru -ArgumentList `
+            'modify','--installPath',"`"$path`"",'--quiet','--norestart','--nocache', `
+            '--add','Microsoft.VisualStudio.Component.VC.14.44.17.14.ATL', `
+            '--add','Microsoft.VisualStudio.Component.VC.ATL'
+          if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { exit $p.ExitCode }
+
+      - name: Native Tools Command Prompt
+        uses: Eden-CI/msvc-dev-cmd@1bd71f95d6f3d1b2b3395b335cc63bcdc90cf223
+        with:
+          arch: x64
+          sdk: ${{ env.SDK }}
+          toolset: '14.44'
+
+      - name: NuGet sources
+        if: steps.cache-third-party.outputs.cache-hit != 'true' || steps.cache-libs.outputs.cache-hit != 'true' || steps.cache-qt.outputs.cache-hit != 'true'
+        run: |
+          nuget sources Disable -Name "Microsoft Visual Studio Offline Packages"
+          nuget sources Add -Source https://api.nuget.org/v3/index.json & exit 0
+
       - name: Prepare Libraries
+        if: steps.cache-third-party.outputs.cache-hit != 'true' || steps.cache-libs.outputs.cache-hit != 'true' || steps.cache-qt.outputs.cache-hit != 'true'
         run: |
           %TBUILD%\Nagram-Qt\Telegram\build\prepare\win.bat silent
 
       - name: Prune Libraries before caching
+        if: steps.cache-third-party.outputs.cache-hit != 'true' || steps.cache-libs.outputs.cache-hit != 'true' || steps.cache-qt.outputs.cache-hit != 'true'
         shell: bash
         run: bash "$TBUILD/Nagram-Qt/Telegram/build/prune_libraries.sh" "$LibrariesPath" tdesktop_rust/out -name '*.lib' -o -name '*.a' -o -name '*.exe' -o -name '*.h' -o -name '*.hpp' -o -name '*.inc' -o -name '*.cmake' -o -name '*.pc' -o -path '*/include/*' -o -path '*/objects-*' -o -path '*/cache_keys/*' -o -path '*/patches/*' -o -path '*/nv-codec-headers/*' -o -path '*/src/wallet_engine/*' -o '(' '(' -path './tinyasr/*' -o -path './tinylid/*' ')' ! -path '*/target/*' ! -path '*/.git/*' ')'
 
@@ -222,12 +218,13 @@ jobs:
           call configure.bat x64 %API_FLAG% ^
             -D CMAKE_CONFIGURATION_TYPES=%BUILD_CONFIG% ^
             -D DESKTOP_APP_TEST_APPS=ON ^
+            -D DESKTOP_APP_ENABLE_LTO=OFF ^
             -D CMAKE_COMPILE_WARNING_AS_ERROR=OFF ^
             -D CMAKE_MSVC_DEBUG_INFORMATION_FORMAT= ^
             -D DESKTOP_APP_DISABLE_AUTOUPDATE=ON ^
             -D NAGRAM_CI_BUILD=0
           if errorlevel 1 exit /b 1
-          cmake --build ..\out --config %BUILD_CONFIG% --parallel
+          cmake --build ..\out --config %BUILD_CONFIG% --parallel --target Telegram --target TelegramWidgetHelper --target test_nagram
           if errorlevel 1 exit /b 1
           ..\out\nagram-tests\%BUILD_CONFIG%\test_nagram.exe
 
